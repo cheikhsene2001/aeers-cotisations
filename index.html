@@ -13,6 +13,7 @@
     
     <!-- Firebase -->
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
     
     <style>
@@ -67,12 +68,14 @@
             display: flex;
             flex-direction: column;
             align-items: center;
-            justify-content: center;
+            /* En haut plutôt qu'au centre : sur mobile la section est très haute */
+            justify-content: flex-start;
+            padding: 100px 16px 20px;
             z-index: 100;
             border-radius: 0 0 16px 16px;
         }
 
-        .lock-overlay i {
+        .lock-overlay > i {
             font-size: 3rem;
             color: #f39c12;
             margin-bottom: 15px;
@@ -85,6 +88,7 @@
 
         .lock-overlay .unlock-form {
             display: flex;
+            flex-direction: column;
             gap: 10px;
             max-width: 300px;
             width: 100%;
@@ -685,6 +689,9 @@
                     <span class="badge bg-success session-badge" id="session-status" style="display: none;">
                         <i class="bi bi-unlock"></i> Connecté
                     </span>
+                    <button class="btn btn-sm btn-outline-light" id="change-password-btn" onclick="showChangePassword()" style="display: none;" title="Changer le mot de passe">
+                        <i class="bi bi-key"></i>
+                    </button>
                     <button class="btn btn-sm btn-outline-light" id="logout-btn" onclick="lockAdmin()" style="display: none;">
                         <i class="bi bi-box-arrow-right"></i> Déconnexion
                     </button>
@@ -698,16 +705,17 @@
             <div class="lock-overlay" id="lock-overlay">
                 <i class="bi bi-shield-lock"></i>
                 <h5>Accès sécurisé</h5>
-                <div class="unlock-form">
-                    <input type="password" class="form-control" id="admin-password" 
-                           placeholder="Mot de passe" onkeypress="if(event.key==='Enter') unlockAdmin()">
-                    <button class="btn btn-warning" onclick="unlockAdmin()">
-                        <i class="bi bi-unlock"></i>
+                <form class="unlock-form" onsubmit="unlockAdmin(); return false;">
+                    <input type="email" class="form-control" id="admin-email"
+                           placeholder="Adresse e-mail" autocomplete="username">
+                    <input type="password" class="form-control" id="admin-password"
+                           placeholder="Mot de passe" autocomplete="current-password">
+                    <button type="submit" class="btn btn-warning" id="unlock-btn">
+                        <i class="bi bi-unlock"></i> Se connecter
                     </button>
-                </div>
-                <small class="text-muted mt-3">Mot de passe par défaut: <code>aeers2024</code></small>
-                <button class="btn btn-link text-light mt-2" onclick="showChangePassword()">
-                    <small>Changer le mot de passe</small>
+                </form>
+                <button class="btn btn-link text-light mt-2" onclick="forgotPassword()">
+                    <small>Mot de passe oublié ?</small>
                 </button>
             </div>
 
@@ -898,6 +906,7 @@
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                 </div>
                 <div class="modal-body">
+                    <p class="text-muted small" id="change-password-account"></p>
                     <div class="mb-3">
                         <label class="form-label">Mot de passe actuel</label>
                         <input type="password" class="form-control" id="current-password" placeholder="Mot de passe actuel">
@@ -935,9 +944,9 @@
                         <span id="delete-confirm-message">Voulez-vous vraiment supprimer cet élément ?</span>
                     </div>
                     <div class="mb-3">
-                        <label class="form-label">Entrez le mot de passe admin pour confirmer</label>
-                        <input type="password" class="form-control" id="delete-confirm-password" 
-                               placeholder="Mot de passe admin" onkeypress="if(event.key==='Enter') confirmDelete()">
+                        <label class="form-label">Entrez votre mot de passe pour confirmer</label>
+                        <input type="password" class="form-control" id="delete-confirm-password"
+                               placeholder="Votre mot de passe" onkeypress="if(event.key==='Enter') confirmDelete()">
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -968,6 +977,10 @@
         firebase.initializeApp(firebaseConfig);
         const db = firebase.firestore();
         const DATA_DOC = db.collection('aeers').doc('data');
+        // Comptes trésorier : Firebase > Authentication. Les règles Firestore
+        // n'autorisent l'écriture qu'aux comptes listés dans firestore.rules
+        const auth = firebase.auth();
+        auth.languageCode = 'fr';
 
         // ==================== CONFIGURATION ====================
         let currentYear = new Date().getFullYear();
@@ -981,9 +994,8 @@
         // Année affichée dans le tableau ('all' = toutes les années)
         let selectedYear = 'all';
         const STORAGE_KEY = 'aeers-data-v2';
-        const PASSWORD_KEY = 'aeers-admin-password';
+        const LEGACY_PASSWORD_KEY = 'aeers-admin-password'; // ancien mot de passe local, à effacer
         const SESSION_KEY = 'aeers-admin-session';
-        const DEFAULT_PASSWORD = 'aeers2024';
         const SESSION_DURATION = 30 * 60 * 1000; // 30 minutes
         
         let isOnline = true;
@@ -999,15 +1011,15 @@
                 if (docSnap.exists) {
                     data = docSnap.data();
                     console.log('✅ Données chargées depuis Firebase');
+                    // Conversion en mémoire ; elle sera enregistrée à la prochaine
+                    // sauvegarde du trésorier (les visiteurs ne peuvent pas écrire)
                     if (migratePayments(data)) {
-                        await DATA_DOC.set(data);
                         console.log('✅ Cotisations converties au format année-mois');
                     }
                 } else {
-                    // Première utilisation - créer les données initiales
+                    // Première utilisation - données initiales, créées sur Firebase
+                    // à la première sauvegarde du trésorier
                     data = getDefaultData();
-                    await DATA_DOC.set(data);
-                    console.log('✅ Données initiales créées sur Firebase');
                 }
                 
                 isOnline = true;
@@ -1039,15 +1051,21 @@
             // Toujours sauvegarder localement
             localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
             
-            // Sauvegarder sur Firebase si en ligne
-            if (isOnline) {
+            // Sauvegarder sur Firebase si en ligne et connecté
+            if (isOnline && auth.currentUser) {
                 try {
                     await DATA_DOC.set(data);
                     console.log('✅ Données sauvegardées sur Firebase');
                 } catch (error) {
                     console.error('❌ Erreur sauvegarde Firebase:', error);
-                    showToast('Erreur de synchronisation', 'error');
+                    if (error.code === 'permission-denied') {
+                        showToast('Ce compte n\'est pas autorisé à modifier les données', 'error');
+                    } else {
+                        showToast('Erreur de synchronisation', 'error');
+                    }
                 }
+            } else if (isOnline) {
+                showToast('Session expirée : reconnectez-vous pour enregistrer', 'error');
             }
         }
 
@@ -1057,8 +1075,8 @@
                 if (doc.exists && !isLoading) {
                     const newData = doc.data();
                     // Une ancienne version de la page a pu réécrire l'ancien format
-                    if (migratePayments(newData)) {
-                        DATA_DOC.set(newData);
+                    if (migratePayments(newData) && auth.currentUser) {
+                        DATA_DOC.set(newData).catch(e => console.error('Erreur conversion:', e));
                     }
                     // Ne pas mettre à jour si c'est notre propre modification
                     if (JSON.stringify(newData) !== JSON.stringify(data)) {
@@ -1198,86 +1216,113 @@
                 incomes: [],
                 balance: 0,
                 contributionAmount: 10000,
-                transactions: [],
-                adminPassword: DEFAULT_PASSWORD
+                transactions: []
             };
         }
 
         // ==================== FONCTIONS DE SÉCURITÉ ====================
-        function getStoredPassword() {
-            // Priorité: Firebase > localStorage > default
-            if (data && data.adminPassword) {
-                return data.adminPassword;
+        // Messages d'erreur Firebase Authentication en français
+        function authErrorMessage(error) {
+            switch (error.code) {
+                case 'auth/invalid-credential':
+                case 'auth/invalid-login-credentials':
+                case 'auth/wrong-password':
+                case 'auth/user-not-found':
+                    return 'E-mail ou mot de passe incorrect !';
+                case 'auth/invalid-email':
+                    return 'Adresse e-mail invalide';
+                case 'auth/missing-password':
+                    return 'Entrez votre mot de passe';
+                case 'auth/too-many-requests':
+                    return 'Trop de tentatives. Réessayez dans quelques minutes.';
+                case 'auth/network-request-failed':
+                    return 'Pas de connexion Internet';
+                case 'auth/weak-password':
+                    return 'Mot de passe trop faible (6 caractères minimum)';
+                default:
+                    console.error('Erreur Authentication:', error);
+                    return 'Erreur de connexion (' + error.code + ')';
             }
-            return localStorage.getItem(PASSWORD_KEY) || DEFAULT_PASSWORD;
         }
 
         function isSessionValid() {
+            if (!auth.currentUser) return false;
             const session = localStorage.getItem(SESSION_KEY);
             if (!session) return false;
             const sessionTime = parseInt(session);
             return Date.now() - sessionTime < SESSION_DURATION;
         }
 
-        function unlockAdmin() {
-            const password = document.getElementById('admin-password').value;
-            const storedPassword = getStoredPassword();
+        // Affiche ou masque l'espace trésorier et le détail des cotisations
+        function showAdminUI(isAdmin) {
+            document.getElementById('lock-overlay').style.display = isAdmin ? 'none' : 'flex';
+            document.getElementById('session-status').style.display = isAdmin ? 'inline-block' : 'none';
+            document.getElementById('change-password-btn').style.display = isAdmin ? 'inline-block' : 'none';
+            document.getElementById('logout-btn').style.display = isAdmin ? 'inline-block' : 'none';
+            document.getElementById('cotisations-lock-overlay').style.display = isAdmin ? 'none' : 'flex';
+            document.getElementById('cotisations-table-container').style.display = isAdmin ? 'block' : 'none';
+            document.getElementById('search-box-container').style.display = isAdmin ? 'block' : 'none';
+            document.getElementById('period-selector').style.display = isAdmin ? 'flex' : 'none';
+            document.getElementById('payment-history-container').style.display = isAdmin ? 'block' : 'none';
+        }
 
-            if (password === storedPassword) {
-                localStorage.setItem(SESSION_KEY, Date.now().toString());
-                document.getElementById('lock-overlay').style.display = 'none';
-                document.getElementById('session-status').style.display = 'inline-block';
-                document.getElementById('logout-btn').style.display = 'inline-block';
+        async function unlockAdmin() {
+            const email = document.getElementById('admin-email').value.trim();
+            const password = document.getElementById('admin-password').value;
+            const button = document.getElementById('unlock-btn');
+
+            button.disabled = true;
+            // Enregistré avant la connexion : onAuthStateChanged vérifie la session aussitôt
+            localStorage.setItem(SESSION_KEY, Date.now().toString());
+            try {
+                await auth.signInWithEmailAndPassword(email, password);
                 document.getElementById('admin-password').value = '';
-                // Afficher le tableau des cotisations
-                document.getElementById('cotisations-lock-overlay').style.display = 'none';
-                document.getElementById('cotisations-table-container').style.display = 'block';
-                document.getElementById('search-box-container').style.display = 'block';
-                document.getElementById('period-selector').style.display = 'flex';
-                document.getElementById('payment-history-container').style.display = 'block';
+                showAdminUI(true);
                 showToast('Accès autorisé !', 'success');
-            } else {
-                showToast('Mot de passe incorrect !', 'error');
+
+                // L'ancien mot de passe était stocké dans la base, lisible par tous : on le retire
+                if (data && 'adminPassword' in data) {
+                    delete data.adminPassword;
+                    await saveData();
+                }
+            } catch (error) {
+                localStorage.removeItem(SESSION_KEY);
+                showToast(authErrorMessage(error), 'error');
                 document.getElementById('admin-password').value = '';
+            } finally {
+                button.disabled = false;
             }
         }
 
-        function lockAdmin() {
+        async function forgotPassword() {
+            const email = document.getElementById('admin-email').value.trim();
+            if (!email) {
+                showToast('Entrez d\'abord votre adresse e-mail', 'warning');
+                document.getElementById('admin-email').focus();
+                return;
+            }
+            try {
+                await auth.sendPasswordResetEmail(email);
+                showToast('E-mail envoyé ! Vérifiez votre boîte de réception (et les spams).', 'success');
+            } catch (error) {
+                showToast(authErrorMessage(error), 'error');
+            }
+        }
+
+        async function lockAdmin() {
             localStorage.removeItem(SESSION_KEY);
-            document.getElementById('lock-overlay').style.display = 'flex';
-            document.getElementById('session-status').style.display = 'none';
-            document.getElementById('logout-btn').style.display = 'none';
-            // Masquer le tableau des cotisations
-            document.getElementById('cotisations-lock-overlay').style.display = 'flex';
-            document.getElementById('cotisations-table-container').style.display = 'none';
-            document.getElementById('search-box-container').style.display = 'none';
-            document.getElementById('period-selector').style.display = 'none';
-            document.getElementById('payment-history-container').style.display = 'none';
+            await auth.signOut();
+            showAdminUI(false);
             showToast('Déconnecté de l\'espace trésorier', 'info');
         }
 
         function checkSession() {
-            if (isSessionValid()) {
-                document.getElementById('lock-overlay').style.display = 'none';
-                document.getElementById('session-status').style.display = 'inline-block';
-                document.getElementById('logout-btn').style.display = 'inline-block';
-                // Afficher le tableau des cotisations
-                document.getElementById('cotisations-lock-overlay').style.display = 'none';
-                document.getElementById('cotisations-table-container').style.display = 'block';
-                document.getElementById('search-box-container').style.display = 'block';
-                document.getElementById('period-selector').style.display = 'flex';
-                document.getElementById('payment-history-container').style.display = 'block';
-            } else {
-                document.getElementById('lock-overlay').style.display = 'flex';
-                document.getElementById('session-status').style.display = 'none';
-                document.getElementById('logout-btn').style.display = 'none';
-                // Masquer le tableau des cotisations
-                document.getElementById('cotisations-lock-overlay').style.display = 'flex';
-                document.getElementById('cotisations-table-container').style.display = 'none';
-                document.getElementById('search-box-container').style.display = 'none';
-                document.getElementById('period-selector').style.display = 'none';
-                document.getElementById('payment-history-container').style.display = 'none';
+            if (auth.currentUser && !isSessionValid()) {
+                // Session de 30 minutes écoulée
+                localStorage.removeItem(SESSION_KEY);
+                auth.signOut();
             }
+            showAdminUI(isSessionValid());
         }
 
         // Fonction pour scroller vers la section admin
@@ -1286,8 +1331,19 @@
         }
 
         function showChangePassword() {
+            document.getElementById('change-password-account').textContent =
+                'Compte : ' + (auth.currentUser ? auth.currentUser.email : '');
             const modal = new bootstrap.Modal(document.getElementById('passwordModal'));
             modal.show();
+        }
+
+        // Vérifie le mot de passe du compte connecté (Firebase l'exige avant les actions sensibles)
+        async function reauthenticate(password) {
+            const user = auth.currentUser;
+            if (!user) throw { code: 'session-expired' };
+            const credential = firebase.auth.EmailAuthProvider.credential(user.email, password);
+            await user.reauthenticateWithCredential(credential);
+            return user;
         }
 
         async function changePassword() {
@@ -1295,13 +1351,8 @@
             const newPwd = document.getElementById('new-password').value;
             const confirmPwd = document.getElementById('confirm-password').value;
 
-            if (currentPwd !== getStoredPassword()) {
-                showToast('Mot de passe actuel incorrect !', 'error');
-                return;
-            }
-
-            if (newPwd.length < 4) {
-                showToast('Le nouveau mot de passe doit avoir au moins 4 caractères', 'error');
+            if (newPwd.length < 6) {
+                showToast('Le nouveau mot de passe doit avoir au moins 6 caractères', 'error');
                 return;
             }
 
@@ -1310,11 +1361,16 @@
                 return;
             }
 
-            // Sauvegarder dans Firebase et localStorage
-            data.adminPassword = newPwd;
-            await saveData();
-            localStorage.setItem(PASSWORD_KEY, newPwd);
-            
+            try {
+                const user = await reauthenticate(currentPwd);
+                await user.updatePassword(newPwd);
+            } catch (error) {
+                showToast(error.code === 'session-expired'
+                    ? 'Session expirée : reconnectez-vous'
+                    : authErrorMessage(error), 'error');
+                return;
+            }
+
             // Fermer le modal
             const modal = bootstrap.Modal.getInstance(document.getElementById('passwordModal'));
             modal.hide();
@@ -1381,9 +1437,10 @@
             
             // Écouter les changements en temps réel
             listenToChanges();
-            
-            // Vérifier la session admin
-            checkSession();
+
+            // Vérifier la session admin (Firebase restaure la connexion après le chargement)
+            localStorage.removeItem(LEGACY_PASSWORD_KEY);
+            auth.onAuthStateChanged(() => checkSession());
 
             // Date actuelle
             const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
@@ -1808,10 +1865,13 @@
 
         async function confirmDelete() {
             const password = document.getElementById('delete-confirm-password').value;
-            const storedPassword = getStoredPassword();
 
-            if (password !== storedPassword) {
-                showToast('Mot de passe incorrect !', 'error');
+            try {
+                await reauthenticate(password);
+            } catch (error) {
+                showToast(error.code === 'session-expired'
+                    ? 'Session expirée : reconnectez-vous'
+                    : 'Mot de passe incorrect !', 'error');
                 document.getElementById('delete-confirm-password').value = '';
                 return;
             }

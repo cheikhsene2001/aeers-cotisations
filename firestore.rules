@@ -1,0 +1,34 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Comptes autorisés à modifier les données.
+    // UID visibles dans Firebase > Authentication > Utilisateurs.
+    function isAdmin() {
+      return request.auth != null && request.auth.uid in [
+        'dtKb7QrtZaXXFz78fSqQm6uloxo1', // administrateur
+        'W8ftFKaLu5gBcpGabLRNuwOPkrm2'  // trésorière
+      ];
+    }
+
+    // Le seul document utilisé par l'application : aeers/data
+    match /aeers/data {
+      // Lecture publique : le tableau de bord est visible par tous
+      allow read: if true;
+
+      // Écriture réservée aux comptes autorisés, avec la structure attendue
+      allow create, update: if isAdmin()
+                            && request.resource.data.keys().hasOnly([
+                                 'members', 'expenses', 'incomes', 'balance',
+                                 'contributionAmount', 'transactions', 'paymentLog'])
+                            && request.resource.data.members is list
+                            && request.resource.data.expenses is list
+                            && request.resource.data.incomes is list;
+
+      // L'application ne supprime jamais ce document
+      allow delete: if false;
+    }
+
+    // Tout autre document est refusé (comportement par défaut de Firestore)
+  }
+}
